@@ -1,0 +1,37 @@
+# Keil MDK-ARM build outputs and user-specific GUI files
+MDK-ARM/CtrBoard-H7_ALL/
+*.o
+*.d
+*.crf
+*.axf
+*.map
+*.lst
+*.lnp
+*.dep
+*.htm
+*.sct
+*.iex
+*.hex
+*.bin
+*.bak
+*.ddk
+*.edk
+*.mpf
+*.mpj
+*.obj
+*.omf
+*.plg
+*.rpt
+*.tmp
+*.__i
+*.tra
+*.uvguix.*
+JLinkLog.txt
+
+# Unused prebuilt CMSIS DSP static libraries (~164 MB, not referenced by uvprojx)
+Drivers/CMSIS/DSP/Lib/
+
+# OS and IDE files
+.DS_Store
+Thumbs.db
+.vscode/
