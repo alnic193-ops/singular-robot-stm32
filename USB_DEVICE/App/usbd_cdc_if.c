@@ -105,6 +105,9 @@ uint8_t UserTxBufferHS[APP_TX_DATA_SIZE];
 uint8_t  ros_rx_data[CDC_RX_BUF_SIZE];
 uint16_t ros_rx_len = 0;
 
+/* 默认串口参数: 115200 bps, 1 stop bit, No parity, 8 data bits */
+static uint8_t cdc_line_coding[7] = {0x00, 0xC2, 0x01, 0x00, 0x00, 0x00, 0x08};
+
 
 
 
@@ -239,11 +242,17 @@ static int8_t CDC_Control_HS(uint8_t cmd, uint8_t* pbuf, uint16_t length)
   /* 6      | bDataBits  |   1   | Number Data bits (5, 6, 7, 8 or 16).          */
   /*******************************************************************************/
   case CDC_SET_LINE_CODING:
-
+    if (length >= 7U && pbuf != NULL)
+    {
+      memcpy(cdc_line_coding, pbuf, 7U);
+    }
     break;
 
   case CDC_GET_LINE_CODING:
-
+    if (length >= 7U && pbuf != NULL)
+    {
+      memcpy(pbuf, cdc_line_coding, 7U);
+    }
     break;
 
   case CDC_SET_CONTROL_LINE_STATE:
@@ -283,13 +292,11 @@ static int8_t CDC_Receive_HS(uint8_t* Buf, uint32_t *Len)
 	
 
 		uint16_t copy_len = (*Len > CDC_RX_BUF_SIZE) ? CDC_RX_BUF_SIZE : (uint16_t)(*Len);
-    memcpy(ros_rx_data, Buf, copy_len);   // ���memcpy���벻��ȫ�����ֶ�ѭ��
+    memcpy(ros_rx_data, Buf, copy_len);
     ros_rx_len = copy_len;
 
-	
-	Chassis_Parse_Buffer(Buf, *Len);
-	
-	
+	/* 仅入队无锁环形缓冲区, 由 FunTest 任务上下文统一解析, 避免ISR/任务并发撕裂读 */
+	Comm_RxPushFromISR(Buf, *Len);
 	
 	USBD_CDC_SetRxBuffer(&hUsbDeviceHS, &Buf[0]);
 	
@@ -321,6 +328,10 @@ uint8_t CDC_Transmit_HS(uint8_t* Buf, uint16_t Len)
 {
   uint8_t result = USBD_OK;
   /* USER CODE BEGIN 12 */
+  if (hUsbDeviceHS.dev_state != USBD_STATE_CONFIGURED || hUsbDeviceHS.pClassData == NULL)
+  {
+    return USBD_FAIL;
+  }
   USBD_CDC_HandleTypeDef *hcdc = (USBD_CDC_HandleTypeDef*)hUsbDeviceHS.pClassData;
   if (hcdc->TxState != 0){
     return USBD_BUSY;

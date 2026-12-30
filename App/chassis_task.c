@@ -143,15 +143,19 @@ void Chassis_Control(void)
     }
     else
     {
-        XLC_Motor_SendSpeedRPDO(&xlc_motor_1, 0.0);
-        XLC_Motor_SendSpeedRPDO(&xlc_motor_2, 0.0);
-        XLC_Motor_SendSpeedRPDO(&xlc_motor_3, 0.0);
-        XLC_Motor_SendSpeedRPDO(&xlc_motor_4, 0.0);
+        /* 下降沿仅执行一次停车与失能, 避免每2ms向FDCAN1洪泛SDO/RPDO */
+        if (chassis_able_prev)
+        {
+            XLC_Motor_SendSpeedRPDO(&xlc_motor_1, 0.0);
+            XLC_Motor_SendSpeedRPDO(&xlc_motor_2, 0.0);
+            XLC_Motor_SendSpeedRPDO(&xlc_motor_3, 0.0);
+            XLC_Motor_SendSpeedRPDO(&xlc_motor_4, 0.0);
 
-        XLC_Motor_Disable(&xlc_motor_1);
-        XLC_Motor_Disable(&xlc_motor_2);
-        XLC_Motor_Disable(&xlc_motor_3);
-        XLC_Motor_Disable(&xlc_motor_4);
+            XLC_Motor_Disable(&xlc_motor_1);
+            XLC_Motor_Disable(&xlc_motor_2);
+            XLC_Motor_Disable(&xlc_motor_3);
+            XLC_Motor_Disable(&xlc_motor_4);
+        }
     }
     chassis_able_prev = g_chassis_enable;
 }
@@ -168,12 +172,26 @@ void Pump_Control(void)
     }
     else
     {
-        XLC_Motor_SendSpeedRPDO(&xlc_pump, 0.0);
-
         if (pump_was_enabled)
         {
+            XLC_Motor_SendSpeedRPDO(&xlc_pump, 0.0);
             XLC_Motor_Disable(&xlc_pump);
         }
     }
     pump_was_enabled = g_pump_enable;
+}
+
+/* FDCAN1接收回调(覆盖 can_bsp.c 中的weak定义): 分发新力川伺服反馈 */
+void fdcan1_rx_callback(void)
+{
+    uint32_t rx_id = 0;
+    uint8_t buf[8];
+    uint8_t len = fdcanx_receive(&hfdcan1, &rx_id, buf);
+    if (len == 0U) return;
+
+    XLC_Motor_CanMsgCallback(&xlc_motor_1, rx_id, buf, len);
+    XLC_Motor_CanMsgCallback(&xlc_motor_2, rx_id, buf, len);
+    XLC_Motor_CanMsgCallback(&xlc_motor_3, rx_id, buf, len);
+    XLC_Motor_CanMsgCallback(&xlc_motor_4, rx_id, buf, len);
+    XLC_Motor_CanMsgCallback(&xlc_pump,    rx_id, buf, len);
 }

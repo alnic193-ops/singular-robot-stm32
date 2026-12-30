@@ -38,7 +38,8 @@ void XLC_Motor_Init(XLC_Motor_t *motor, uint32_t motor_id, uint32_t mode,
  */
 void XLC_Motor_CanMsgCallback(XLC_Motor_t *motor, uint32_t rx_id, const uint8_t *rx_data, uint8_t dlc)
 {
-    if (motor == NULL || rx_data == NULL) return;
+    if (motor == NULL || rx_data == NULL || motor->can_id == 0U) return;
+    (void)dlc;
 
     // SDO 响应解析
     if (rx_id == motor->SDO_Response_ID)
@@ -246,8 +247,8 @@ void XLC_Motor_TPOD(XLC_Motor_t *motor)
     XLC_Motor_SendSdoMessage(motor, 0x1802, 2, &transmission_type, 1, true);
     if (motor->delay_ms_func) motor->delay_ms_func(1);
 
-    // 设置事件定时触发频率 (5ms)
-    uint16_t f_ms = 5;
+    // 设置事件定时触发频率 (20ms = 50Hz, 避免5台电机高频TPDO占满CAN总线)
+    uint16_t f_ms = 20;
     buf[0] = f_ms & 0xFF; buf[1] = (f_ms >> 8) & 0xFF;
     XLC_Motor_SendSdoMessage(motor, 0x1801, 5, buf, 2, true);
     if (motor->delay_ms_func) motor->delay_ms_func(1);

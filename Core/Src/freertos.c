@@ -58,7 +58,7 @@ osThreadId ImuTaskHandle;
 uint32_t ImuTaskBuffer[ 1024 ];
 osStaticThreadDef_t ImuTaskControlBlock;
 osThreadId FunTestHandle;
-uint32_t FunTestBuffer[ 128 ];
+uint32_t FunTestBuffer[ 1024 ];
 osStaticThreadDef_t FunTestControlBlock;
 
 /* Private function prototypes -----------------------------------------------*/
@@ -151,7 +151,7 @@ void MX_FREERTOS_Init(void) {
   ImuTaskHandle = osThreadCreate(osThread(ImuTask), NULL);
 
   /* definition and creation of FunTest */
-  osThreadStaticDef(FunTest, FunTest_Entry, osPriorityBelowNormal, 0, 128, FunTestBuffer, &FunTestControlBlock);
+  osThreadStaticDef(FunTest, FunTest_Entry, osPriorityAboveNormal, 0, 1024, FunTestBuffer, &FunTestControlBlock);
   FunTestHandle = osThreadCreate(osThread(FunTest), NULL);
 
   /* USER CODE BEGIN RTOS_THREADS */

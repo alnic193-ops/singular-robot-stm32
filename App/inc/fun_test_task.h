@@ -4,7 +4,16 @@
 #include "cmsis_os.h"
 #include <stdint.h>
 
-/* 协议解析(USB CDC中断中调用) */
+/* 通信状态与异常计数(可在Keil Watch查看) */
+extern volatile uint8_t  g_comm_timeout;
+extern volatile uint32_t g_comm_rx_overflow_cnt;
+extern volatile uint32_t g_comm_bad_float_cnt;
+
+/* USB CDC接收中断入队接口(无锁单生产者单消费者环形缓冲) */
+void Comm_RxPushFromISR(const uint8_t *buf, uint32_t len);
+
+/* 协议解析(在FunTest任务上下文调用) */
 void Chassis_Parse_Buffer(uint8_t* buf, uint32_t len);
 
 #endif
+

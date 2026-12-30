@@ -66,6 +66,9 @@ uint8_t fdcanx_send_data(FDCAN_HandleTypeDef *hfdcan, uint32_t id, uint8_t *data
 {
 	FDCAN_TxHeaderTypeDef TxHeader;
 
+	if (hfdcan == NULL || data == NULL || len > 8U)
+		return 1;
+
 	TxHeader.Identifier = id;
 	TxHeader.IdType = FDCAN_STANDARD_ID;
 	TxHeader.TxFrameType = FDCAN_DATA_FRAME;
@@ -111,17 +114,21 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
 {
 	if((RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) != RESET)
 	{
-		if(hfdcan == &hfdcan1)
+		uint32_t max_loop = 32U;
+		while (HAL_FDCAN_GetRxFifoFillLevel(hfdcan, FDCAN_RX_FIFO0) > 0U && max_loop-- > 0U)
 		{
-			fdcan1_rx_callback();
-		}
-		if(hfdcan == &hfdcan2)
-		{
-			dm_motor_rx_callback();
-		}
-		if(hfdcan == &hfdcan3)
-		{
-			fdcan3_rx_callback();
+			if(hfdcan == &hfdcan1)
+			{
+				fdcan1_rx_callback();
+			}
+			else if(hfdcan == &hfdcan2)
+			{
+				dm_motor_rx_callback();
+			}
+			else if(hfdcan == &hfdcan3)
+			{
+				fdcan3_rx_callback();
+			}
 		}
 	}
 }
@@ -134,12 +141,11 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
 ************************************************************************
 **/
 uint8_t rx_data1[8] = {0};
-void fdcan1_rx_callback(void)
+__attribute__((weak)) void fdcan1_rx_callback(void)
 {
 	uint32_t rx_id = 0;
 	uint8_t len = fdcanx_receive(&hfdcan1, &rx_id, rx_data1);
 	(void)len;
-	// TODO: 根据 rx_id 分发到对应电机 XLC_Motor_CanMsgCallback()
 }
 
 uint8_t rx_data2[8] = {0};
