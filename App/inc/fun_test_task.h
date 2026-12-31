@@ -4,10 +4,13 @@
 #include "cmsis_os.h"
 #include <stdint.h>
 
-/* 通信状态与异常计数(可在Keil Watch查看) */
+/* 通信状态与收发计数(可在Keil Watch查看) */
 extern volatile uint8_t  g_comm_timeout;
 extern volatile uint32_t g_comm_rx_overflow_cnt;
 extern volatile uint32_t g_comm_bad_float_cnt;
+extern volatile uint32_t g_comm_tx_cnt;
+extern volatile uint32_t g_comm_tx_busy_cnt;
+extern uint8_t           g_comm_tx_last_frame[50];
 
 /* USB CDC接收中断入队接口(无锁单生产者单消费者环形缓冲) */
 void Comm_RxPushFromISR(const uint8_t *buf, uint32_t len);

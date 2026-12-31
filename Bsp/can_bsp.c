@@ -1,4 +1,26 @@
 #include "can_bsp.h"
+
+volatile uint32_t g_can1_busoff_cnt = 0U;
+volatile uint32_t g_can2_busoff_cnt = 0U;
+volatile uint32_t g_can1_tx_err_cnt = 0U;
+volatile uint32_t g_can2_tx_err_cnt = 0U;
+
+static void fdcan_recover_if_busoff(FDCAN_HandleTypeDef *hfdcan, volatile uint32_t *cnt)
+{
+	FDCAN_ProtocolStatusTypeDef status;
+	if (HAL_FDCAN_GetProtocolStatus(hfdcan, &status) == HAL_OK && status.BusOff != 0U)
+	{
+		if (cnt != NULL) { (*cnt)++; }
+		/* RM0468: Bus-Off时硬件自动置位CCCR.INIT, 清零即可启动128x11隐性位恢复序列 */
+		CLEAR_BIT(hfdcan->Instance->CCCR, FDCAN_CCCR_INIT);
+	}
+}
+
+void can_bsp_check_busoff(void)
+{
+	fdcan_recover_if_busoff(&hfdcan1, &g_can1_busoff_cnt);
+	fdcan_recover_if_busoff(&hfdcan2, &g_can2_busoff_cnt);
+}
 /**
 ************************************************************************
 * @brief:      	can_bsp_init(void)
@@ -80,7 +102,11 @@ uint8_t fdcanx_send_data(FDCAN_HandleTypeDef *hfdcan, uint32_t id, uint8_t *data
 	TxHeader.MessageMarker = 0x00;
 
 	if(HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &TxHeader, data)!=HAL_OK)
+	{
+		if (hfdcan == &hfdcan1)      { g_can1_tx_err_cnt++; }
+		else if (hfdcan == &hfdcan2) { g_can2_tx_err_cnt++; }
 		return 1;
+	}
 	return 0;
 }
 /**

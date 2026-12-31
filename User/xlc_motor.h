@@ -14,21 +14,30 @@
 #define XLC_WRITE_DATA 1
 #define XLC_READ_DATA  0
 
-/* 状态字结构体 */
+/* 状态字与错误诊断结构体 */
 typedef struct {
-    uint16_t status_word;
-    bool ready_to_switch_on;
-    bool switched_on;
-    bool operation_enabled;
-    bool fault;
-    bool voltage_enabled;
-    bool quick_stop;
-    bool switch_on_disabled;
-    bool warning;
-    bool target_reached;
-    bool remote;
-    bool homing_attained;
-    bool homing_error;
+    volatile uint16_t status_word;           // 6041h 状态字
+    volatile uint16_t error_code;            // 603Fh 驱动器故障码(厂家自定义, 如0x0201=Er.201)
+    volatile uint8_t  error_register;        // 1001h CANopen 错误寄存器
+    volatile uint16_t emcy_code;             // 0x080+ID 紧急报文(EMCY)错误码
+    volatile uint32_t last_err_history;      // 1003h:01 最近一次引发EMCY的故障记录
+    volatile uint8_t  emcy_mfr[5];           // EMCY 厂商自定义错误字段(Bytes 3..7)
+    volatile uint32_t emcy_cnt;              // EMCY 累计接收次数
+    volatile uint8_t  nmt_state;             // 0x700+ID NMT状态(0x00上线/0x04停机/0x05运行/0x7F预操作/0xFF未知)
+    volatile uint32_t sdo_abort_cnt;         // SDO 异常响应(0x80)次数
+    volatile uint32_t last_sdo_abort;        // 最近一次 SDO Abort 码
+    volatile bool ready_to_switch_on;
+    volatile bool switched_on;
+    volatile bool operation_enabled;
+    volatile bool fault;
+    volatile bool voltage_enabled;
+    volatile bool quick_stop;
+    volatile bool switch_on_disabled;
+    volatile bool warning;
+    volatile bool target_reached;
+    volatile bool remote;
+    volatile bool homing_attained;
+    volatile bool homing_error;
 } XLC_Status_t;
 
 
@@ -56,6 +65,12 @@ typedef struct XLC_Motor {
     uint32_t TPDO3_ID;
 
     uint32_t RPDO1_ID;            // RPDO1 COB-ID (用于速度控制)
+    uint32_t EMCY_ID;             // EMCY 紧急报文 COB-ID (0x080 + Node-ID)
+    uint32_t NMT_Guard_ID;        // NMT 上线/心跳 COB-ID (0x700 + Node-ID)
+
+    volatile uint8_t  need_reinit; // 收到0x700+ID上线报文(驱动器断电重启)时置1
+    volatile uint32_t bootup_cnt;  // 驱动器上线/重启计数
+    volatile uint32_t rx_cnt;      // 有效CAN接收计数(用于在线/掉线超时判断)
 
     XLC_Status_t status;
     XLC_Actual_t actual;
@@ -78,9 +93,11 @@ void XLC_Motor_Init(XLC_Motor_t *motor, uint32_t motor_id, uint32_t mode,
 
 void XLC_Motor_CanMsgCallback(XLC_Motor_t *motor, uint32_t rx_id, const uint8_t *rx_data, uint8_t dlc);
 void XLC_Motor_SendSdoMessage(XLC_Motor_t *motor, uint16_t index, uint8_t subindex, const uint8_t *data, uint8_t size, bool is_write);
+void XLC_Motor_RequestSdoRead(XLC_Motor_t *motor, uint16_t index, uint8_t subindex);
 void XLC_Motor_SetMode(XLC_Motor_t *motor, int8_t mode);
 void XLC_Motor_CommandWord(XLC_Motor_t *motor, uint16_t control);
 void XLC_Motor_OpMode(XLC_Motor_t *motor);
+void XLC_Motor_FaultReset(XLC_Motor_t *motor);
 void XLC_Motor_Enable(XLC_Motor_t *motor);
 void XLC_Motor_Disable(XLC_Motor_t *motor);
 void XLC_Motor_TPOD(XLC_Motor_t *motor);

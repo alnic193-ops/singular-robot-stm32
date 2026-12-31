@@ -328,6 +328,10 @@ uint8_t CDC_Transmit_HS(uint8_t* Buf, uint16_t Len)
 {
   uint8_t result = USBD_OK;
   /* USER CODE BEGIN 12 */
+  if (Buf == NULL || Len == 0U || Len > APP_TX_DATA_SIZE)
+  {
+    return USBD_FAIL;
+  }
   if (hUsbDeviceHS.dev_state != USBD_STATE_CONFIGURED || hUsbDeviceHS.pClassData == NULL)
   {
     return USBD_FAIL;
@@ -336,7 +340,9 @@ uint8_t CDC_Transmit_HS(uint8_t* Buf, uint16_t Len)
   if (hcdc->TxState != 0){
     return USBD_BUSY;
   }
-  USBD_CDC_SetTxBuffer(&hUsbDeviceHS, Buf, Len);
+  /* 拷贝到静态USB发送缓冲, 避免调用方栈缓冲在异步传输完成前失效 */
+  memcpy(UserTxBufferHS, Buf, Len);
+  USBD_CDC_SetTxBuffer(&hUsbDeviceHS, UserTxBufferHS, Len);
   result = USBD_CDC_TransmitPacket(&hUsbDeviceHS);
   /* USER CODE END 12 */
   return result;
