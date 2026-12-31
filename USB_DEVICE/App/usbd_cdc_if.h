@@ -53,7 +53,7 @@
 /* USER CODE BEGIN EXPORTED_DEFINES */
 
 
-#define CDC_RX_BUF_SIZE  128   // USB CDC ÅúÁ¿¶Ëµã×î´ó°ü³¤£¬HS Í¨³£ 512£¬¸ù¾İÊµ¼Êµ÷Õû
+#define CDC_RX_BUF_SIZE  128   // USB CDC æ‰¹é‡ç«¯ç‚¹æœ€å¤§åŒ…é•¿ï¼ŒHS é€šå¸¸ 512ï¼Œæ ¹æ®å®é™…è°ƒæ•´
 
 extern uint8_t  ros_rx_data[CDC_RX_BUF_SIZE];
 extern uint16_t ros_rx_len;
@@ -118,6 +118,7 @@ extern USBD_CDC_ItfTypeDef USBD_Interface_fops_HS;
 uint8_t CDC_Transmit_HS(uint8_t* Buf, uint16_t Len);
 
 /* USER CODE BEGIN EXPORTED_FUNCTIONS */
+uint8_t CDC_IsTxReady(void);
 
 /* USER CODE END EXPORTED_FUNCTIONS */
 

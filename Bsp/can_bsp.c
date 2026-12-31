@@ -1,25 +1,37 @@
 #include "can_bsp.h"
 
-volatile uint32_t g_can1_busoff_cnt = 0U;
-volatile uint32_t g_can2_busoff_cnt = 0U;
-volatile uint32_t g_can1_tx_err_cnt = 0U;
-volatile uint32_t g_can2_tx_err_cnt = 0U;
+volatile uint32_t g_can1_busoff_cnt    = 0U;
+volatile uint32_t g_can2_busoff_cnt    = 0U;
+volatile uint8_t  g_can1_busoff_active = 0U;
+volatile uint8_t  g_can2_busoff_active = 0U;
+volatile uint32_t g_can1_tx_err_cnt    = 0U;
+volatile uint32_t g_can2_tx_err_cnt    = 0U;
 
-static void fdcan_recover_if_busoff(FDCAN_HandleTypeDef *hfdcan, volatile uint32_t *cnt)
+static void fdcan_recover_if_busoff(FDCAN_HandleTypeDef *hfdcan,
+                                    volatile uint32_t *cnt,
+                                    volatile uint8_t *active)
 {
 	FDCAN_ProtocolStatusTypeDef status;
-	if (HAL_FDCAN_GetProtocolStatus(hfdcan, &status) == HAL_OK && status.BusOff != 0U)
+	if (HAL_FDCAN_GetProtocolStatus(hfdcan, &status) == HAL_OK)
 	{
-		if (cnt != NULL) { (*cnt)++; }
-		/* RM0468: Bus-Off时硬件自动置位CCCR.INIT, 清零即可启动128x11隐性位恢复序列 */
-		CLEAR_BIT(hfdcan->Instance->CCCR, FDCAN_CCCR_INIT);
+		if (status.BusOff != 0U)
+		{
+			if (active != NULL) { *active = 1U; }
+			if (cnt != NULL)    { (*cnt)++; }
+			/* RM0468: Bus-Off时硬件自动置位CCCR.INIT, 清零即可启动128x11隐性位恢复序列 */
+			CLEAR_BIT(hfdcan->Instance->CCCR, FDCAN_CCCR_INIT);
+		}
+		else
+		{
+			if (active != NULL) { *active = 0U; }
+		}
 	}
 }
 
 void can_bsp_check_busoff(void)
 {
-	fdcan_recover_if_busoff(&hfdcan1, &g_can1_busoff_cnt);
-	fdcan_recover_if_busoff(&hfdcan2, &g_can2_busoff_cnt);
+	fdcan_recover_if_busoff(&hfdcan1, &g_can1_busoff_cnt, &g_can1_busoff_active);
+	fdcan_recover_if_busoff(&hfdcan2, &g_can2_busoff_cnt, &g_can2_busoff_active);
 }
 /**
 ************************************************************************
@@ -34,10 +46,9 @@ void can_bsp_init(void)
 	can_filter_init();
 	HAL_FDCAN_Start(&hfdcan1);
 	HAL_FDCAN_Start(&hfdcan2);
-	HAL_FDCAN_Start(&hfdcan3);
 	HAL_FDCAN_ActivateNotification(&hfdcan1, FDCAN_IT_RX_FIFO0_NEW_MESSAGE, 0);
 	HAL_FDCAN_ActivateNotification(&hfdcan2, FDCAN_IT_RX_FIFO0_NEW_MESSAGE, 0);
-	HAL_FDCAN_ActivateNotification(&hfdcan3, FDCAN_IT_RX_FIFO0_NEW_MESSAGE, 0);
+	/* FDCAN3 当前未接外设且未配置滤波器, 不启动中断以免悬空引脚受干扰触发异常中断 */
 }
 /**
 ************************************************************************

@@ -32,7 +32,7 @@ void LcdTask_Entry(void const * argument)
         osDelay(10);
 			
 			*/
-			osDelay(10);
+			osDelay(100);
     }
     /* USER CODE END LcdTask_Entry */
 }

@@ -1,4 +1,5 @@
 #include "chassis_task.h"
+#include "fun_test_task.h"
 #include "main.h"
 #include "fdcan.h"
 #include "can_bsp.h"
@@ -28,9 +29,11 @@
 #define CHASSIS_RPDO_DIV          5U
 #define PUMP_RPDO_DIV             10U
 
-/* XLC 在线监测与报警SDO兜底读取周期 */
+/* XLC 在线监测、晚通电探测与报警SDO兜底读取周期 */
 #define XLC_OFFLINE_TIMEOUT_MS    500U   // 25倍TPDO周期(20ms), 超过500ms无CAN反馈判掉线
 #define XLC_ERR_SDO_POLL_MS       200U   // 仅当某电机出现Fault/Warning/EMCY时, 每200ms补读603Fh/1001h/1003h
+#define XLC_OFFLINE_PROBE_MS      2000U  // 掉线电机每2s发1帧6041h探测, 捕获晚通电/丢Boot-up的驱动器
+#define XLC_NO_TPDO_REINIT_MS     400U   // 收到SDO响应但超过400ms仍无TPDO2则自动补配PDO
 
 /* === 全局变量 === */
 uint8_t g_chassis_enable = 0;
@@ -69,11 +72,14 @@ static uint8_t pump_tx_div        = 0;
 static uint8_t xlc_clear_req_mask = 0;
 
 /* 5台XLC在线/掉线监控与故障SDO轮询状态(0..3底盘, 4水泵) */
-static uint32_t xlc_prev_rx_cnt[XLC_MOTOR_COUNT]   = {0};
-static uint32_t xlc_last_rx_tick[XLC_MOTOR_COUNT]  = {0};
-uint8_t         xlc_online[XLC_MOTOR_COUNT]        = {0};
-static uint32_t xlc_err_poll_tick[XLC_MOTOR_COUNT] = {0};
-static uint8_t  xlc_err_poll_step[XLC_MOTOR_COUNT] = {0};
+static uint32_t xlc_prev_rx_cnt[XLC_MOTOR_COUNT]       = {0};
+static uint32_t xlc_last_rx_tick[XLC_MOTOR_COUNT]      = {0};
+uint8_t         xlc_online[XLC_MOTOR_COUNT]            = {0};
+uint8_t         xlc_seen_online[XLC_MOTOR_COUNT]       = {0};
+static uint32_t xlc_err_poll_tick[XLC_MOTOR_COUNT]     = {0};
+static uint8_t  xlc_err_poll_step[XLC_MOTOR_COUNT]     = {0};
+static uint32_t xlc_offline_probe_tick[XLC_MOTOR_COUNT]= {0};
+static uint32_t xlc_no_tpdo_tick[XLC_MOTOR_COUNT]      = {0};
 
 
 /* ===== CAN发送与延时适配(FDCAN1) ===== */
@@ -94,8 +100,10 @@ static double clamp_d(double v, double lo, double hi)
 
 static void XLC_ReinitMotor(XLC_Motor_t *motor, double accel, double decel)
 {
+    System_IWDG_Feed();
     motor->need_reinit           = 0U;
     motor->PDO_lock              = 0U;
+    motor->tpdo2_rx_cnt          = 0U;
     motor->status.fault          = false;
     motor->status.emcy_code      = 0U;
     motor->status.error_code     = 0U;
@@ -103,6 +111,7 @@ static void XLC_ReinitMotor(XLC_Motor_t *motor, double accel, double decel)
     osDelay(5); XLC_Motor_OpMode(motor); osDelay(5);
     XLC_Motor_SetMode(motor, XLC_MODE_VELOCITY); osDelay(5);
     XLC_Motor_ConfigRPDO(motor, accel, decel); osDelay(5);
+    System_IWDG_Feed();
 }
 
 static XLC_Motor_t *XLC_GetMotorByIndex(uint8_t index)
@@ -118,7 +127,7 @@ static XLC_Motor_t *XLC_GetMotorByIndex(uint8_t index)
     }
 }
 
-/* 更新单台XLC在线状态, 并在出现Fault/Warning/EMCY时低频SDO补读603Fh/1001h/1003h:01 */
+/* 更新单台XLC在线状态, 晚通电探测补配PDO, 并在故障/警告时低频SDO补读603Fh/1001h/1003h:01 */
 static void XLC_UpdateMotorDiag(uint8_t idx, XLC_Motor_t *motor)
 {
     uint32_t now = HAL_GetTick();
@@ -126,16 +135,55 @@ static void XLC_UpdateMotorDiag(uint8_t idx, XLC_Motor_t *motor)
 
     if (cur != xlc_prev_rx_cnt[idx])
     {
-        xlc_prev_rx_cnt[idx]  = cur;
-        xlc_last_rx_tick[idx] = now;
-        xlc_online[idx]       = 1U;
+        xlc_prev_rx_cnt[idx]        = cur;
+        xlc_last_rx_tick[idx]       = now;
+        xlc_online[idx]             = 1U;
+        xlc_seen_online[idx]        = 1U;
+        xlc_offline_probe_tick[idx] = now;
     }
     else if (xlc_online[idx] && (uint32_t)(now - xlc_last_rx_tick[idx]) >= XLC_OFFLINE_TIMEOUT_MS)
     {
-        xlc_online[idx] = 0U;
+        xlc_online[idx]      = 0U;
+        xlc_no_tpdo_tick[idx]= 0U;
     }
 
-    if (xlc_online[idx] && (motor->status.fault || motor->status.warning || motor->status.emcy_code != 0U))
+    if (!xlc_online[idx])
+    {
+        /* 对离线电机错峰低频(2s)SDO探测6041h, 捕获晚通电或漏掉Boot-up帧的驱动器 */
+        if (xlc_offline_probe_tick[idx] == 0U)
+        {
+            xlc_offline_probe_tick[idx] = (uint32_t)(now + (uint32_t)idx * 200U);
+            if (xlc_offline_probe_tick[idx] == 0U) xlc_offline_probe_tick[idx] = 1U;
+        }
+        else if ((int32_t)(now - xlc_offline_probe_tick[idx]) >= (int32_t)XLC_OFFLINE_PROBE_MS)
+        {
+            xlc_offline_probe_tick[idx] = (now == 0U) ? 1U : now;
+            XLC_Motor_RequestSdoRead(motor, 0x6041U, 0U);
+        }
+        xlc_err_poll_tick[idx] = 0U;
+        xlc_err_poll_step[idx] = 0U;
+        return;
+    }
+
+    /* 若已收到SDO/NMT回复但一直无TPDO2(晚通电未配置PDO), 自动触发重配 */
+    if (motor->tpdo2_rx_cnt > 0U)
+    {
+        xlc_no_tpdo_tick[idx] = 0U;
+    }
+    else
+    {
+        if (xlc_no_tpdo_tick[idx] == 0U)
+        {
+            xlc_no_tpdo_tick[idx] = (now == 0U) ? 1U : now;
+        }
+        else if ((uint32_t)(now - xlc_no_tpdo_tick[idx]) >= XLC_NO_TPDO_REINIT_MS)
+        {
+            xlc_no_tpdo_tick[idx] = (now == 0U) ? 1U : now;
+            motor->need_reinit = 1U;
+        }
+    }
+
+    if (motor->status.fault || motor->status.warning || motor->status.emcy_code != 0U)
     {
         if (xlc_err_poll_tick[idx] == 0U || (uint32_t)(now - xlc_err_poll_tick[idx]) >= XLC_ERR_SDO_POLL_MS)
         {
@@ -213,25 +261,64 @@ static void Move_Transfrom(double Vx, double Vy, double Vz)
 
 
 /* ===== 初始化 ===== */
-void Chassis_Init(void)
+void Chassis_PreInit(void)
 {
     XLC_Motor_Init(&xlc_motor_1, 1, XLC_MODE_VELOCITY, XLC_CAN_Transmit, OS_Delay);
-    XLC_ReinitMotor(&xlc_motor_1, CHASSIS_ACCEL_DEGPS2, CHASSIS_DECEL_DEGPS2);
-
     XLC_Motor_Init(&xlc_motor_2, 2, XLC_MODE_VELOCITY, XLC_CAN_Transmit, OS_Delay);
-    XLC_ReinitMotor(&xlc_motor_2, CHASSIS_ACCEL_DEGPS2, CHASSIS_DECEL_DEGPS2);
-
     XLC_Motor_Init(&xlc_motor_3, 3, XLC_MODE_VELOCITY, XLC_CAN_Transmit, OS_Delay);
-    XLC_ReinitMotor(&xlc_motor_3, CHASSIS_ACCEL_DEGPS2, CHASSIS_DECEL_DEGPS2);
-
     XLC_Motor_Init(&xlc_motor_4, 4, XLC_MODE_VELOCITY, XLC_CAN_Transmit, OS_Delay);
+}
+
+void Chassis_Init(void)
+{
+    if (xlc_motor_1.can_id == 0U) Chassis_PreInit();
+    XLC_ReinitMotor(&xlc_motor_1, CHASSIS_ACCEL_DEGPS2, CHASSIS_DECEL_DEGPS2);
+    XLC_ReinitMotor(&xlc_motor_2, CHASSIS_ACCEL_DEGPS2, CHASSIS_DECEL_DEGPS2);
+    XLC_ReinitMotor(&xlc_motor_3, CHASSIS_ACCEL_DEGPS2, CHASSIS_DECEL_DEGPS2);
     XLC_ReinitMotor(&xlc_motor_4, CHASSIS_ACCEL_DEGPS2, CHASSIS_DECEL_DEGPS2);
+}
+
+void Pump_PreInit(void)
+{
+    XLC_Motor_Init(&xlc_pump, 6, XLC_MODE_VELOCITY, XLC_CAN_Transmit, OS_Delay);
 }
 
 void Pump_Init(void)
 {
-    XLC_Motor_Init(&xlc_pump, 6, XLC_MODE_VELOCITY, XLC_CAN_Transmit, OS_Delay);
+    if (xlc_pump.can_id == 0U) Pump_PreInit();
     XLC_ReinitMotor(&xlc_pump, PUMP_ACCEL_DEGPS2, PUMP_DECEL_DEGPS2);
+}
+
+void Chassis_EmergencyStop(void)
+{
+    g_cmd_vx = 0.0;
+    g_cmd_vy = 0.0;
+    g_cmd_wz = 0.0;
+    g_speed_updated  = 0U;
+    g_chassis_enable = 0U;
+    chassis_able_prev = 0U;
+    chassis_tx_div    = 0U;
+
+    XLC_Motor_SendSpeedRPDO(&xlc_motor_1, 0.0);
+    XLC_Motor_SendSpeedRPDO(&xlc_motor_2, 0.0);
+    XLC_Motor_SendSpeedRPDO(&xlc_motor_3, 0.0);
+    XLC_Motor_SendSpeedRPDO(&xlc_motor_4, 0.0);
+    XLC_Motor_Disable(&xlc_motor_1);
+    XLC_Motor_Disable(&xlc_motor_2);
+    XLC_Motor_Disable(&xlc_motor_3);
+    XLC_Motor_Disable(&xlc_motor_4);
+}
+
+void Pump_EmergencyStop(void)
+{
+    g_pump_speed     = 0.0f;
+    g_pump_updated   = 0U;
+    g_pump_enable    = 0U;
+    pump_was_enabled = 0U;
+    pump_tx_div      = 0U;
+
+    XLC_Motor_SendSpeedRPDO(&xlc_pump, 0.0);
+    XLC_Motor_Disable(&xlc_pump);
 }
 
 
@@ -272,7 +359,7 @@ void Chassis_Control(void)
     XLC_UpdateMotorDiag(2U, &xlc_motor_3);
     XLC_UpdateMotorDiag(3U, &xlc_motor_4);
 
-    /* 处理上位机0x07清错请求(bit0..3对应底盘1..4; CiA402清错后进入SwitchOnDisabled需重新6->7->15使能) */
+    /* 处理上位机0x07清错请求(bit0..3对应底盘1..4; 清错后同步清零旧速度并重走6->7->15使能) */
     if ((xlc_clear_req_mask & 0x0FU) != 0U)
     {
         if (xlc_clear_req_mask & 0x01U) XLC_Motor_FaultReset(&xlc_motor_1);
@@ -280,11 +367,14 @@ void Chassis_Control(void)
         if (xlc_clear_req_mask & 0x04U) XLC_Motor_FaultReset(&xlc_motor_3);
         if (xlc_clear_req_mask & 0x08U) XLC_Motor_FaultReset(&xlc_motor_4);
         xlc_clear_req_mask &= (uint8_t)(~0x0FU);
+        g_cmd_vx = 0.0;
+        g_cmd_vy = 0.0;
+        g_cmd_wz = 0.0;
         osDelay(10);
         chassis_able_prev = 0U;
     }
 
-    /* 若某台底盘伺服拍急停/断电重启(收到0x700+ID上线帧), 先停其余轮再自动重配PDO并准备重新使能 */
+    /* 若某台底盘伺服拍急停/断电重启(收到0x700+ID上线帧或晚通电补配), 先停其余轮再自动重配PDO */
     if (xlc_motor_1.need_reinit || xlc_motor_2.need_reinit ||
         xlc_motor_3.need_reinit || xlc_motor_4.need_reinit)
     {
@@ -302,6 +392,18 @@ void Chassis_Control(void)
         chassis_able_prev = 0U;
     }
 
+    /* 实时检查4轮Fault/EMCY及运行中突然掉线(曾上线但现在掉线): 任一轮异常立即全底盘联动停车 */
+    uint8_t wheel_dropped = ((xlc_seen_online[0] && !xlc_online[0]) ||
+                             (xlc_seen_online[1] && !xlc_online[1]) ||
+                             (xlc_seen_online[2] && !xlc_online[2]) ||
+                             (xlc_seen_online[3] && !xlc_online[3])) ? 1U : 0U;
+    uint8_t fault_now = ((xlc_motor_1.status.fault || xlc_motor_1.status.emcy_code != 0U) ||
+                         (xlc_motor_2.status.fault || xlc_motor_2.status.emcy_code != 0U) ||
+                         (xlc_motor_3.status.fault || xlc_motor_3.status.emcy_code != 0U) ||
+                         (xlc_motor_4.status.fault || xlc_motor_4.status.emcy_code != 0U) ||
+                         wheel_dropped) ? 1U : 0U;
+    g_chassis_fault = fault_now;
+
     if (g_chassis_enable)
     {
         uint8_t send_now = 0U;
@@ -313,14 +415,12 @@ void Chassis_Control(void)
             send_now = 1U;
         }
 
-        /* 实时检查4轮Fault/EMCY: 任一轮故障则立即全底盘联动停车, 防止3轮继续驱动导致猛甩 */
-        uint8_t fault_now = ((xlc_motor_1.status.fault || xlc_motor_1.status.emcy_code != 0U) ||
-                             (xlc_motor_2.status.fault || xlc_motor_2.status.emcy_code != 0U) ||
-                             (xlc_motor_3.status.fault || xlc_motor_3.status.emcy_code != 0U) ||
-                             (xlc_motor_4.status.fault || xlc_motor_4.status.emcy_code != 0U)) ? 1U : 0U;
-        g_chassis_fault = fault_now;
         if (fault_now && !chassis_fault_prev)
         {
+            /* 故障上升沿清零残留速度指令, 防止故障恢复后按旧速度突冲 */
+            g_cmd_vx = 0.0;
+            g_cmd_vy = 0.0;
+            g_cmd_wz = 0.0;
             send_now = 1U;
         }
         chassis_fault_prev = fault_now;
@@ -357,16 +457,14 @@ void Chassis_Control(void)
     }
     else
     {
-        uint8_t fault_now = ((xlc_motor_1.status.fault || xlc_motor_1.status.emcy_code != 0U) ||
-                             (xlc_motor_2.status.fault || xlc_motor_2.status.emcy_code != 0U) ||
-                             (xlc_motor_3.status.fault || xlc_motor_3.status.emcy_code != 0U) ||
-                             (xlc_motor_4.status.fault || xlc_motor_4.status.emcy_code != 0U)) ? 1U : 0U;
-        g_chassis_fault    = fault_now;
         chassis_fault_prev = fault_now;
 
-        /* 下降沿仅执行一次停车与失能, 避免每2ms向FDCAN1洪泛SDO/RPDO */
+        /* 下降沿仅执行一次停车与失能, 并清零残留速度防止下次使能突冲 */
         if (chassis_able_prev)
         {
+            g_cmd_vx = 0.0;
+            g_cmd_vy = 0.0;
+            g_cmd_wz = 0.0;
             XLC_Motor_SendSpeedRPDO(&xlc_motor_1, 0.0);
             XLC_Motor_SendSpeedRPDO(&xlc_motor_2, 0.0);
             XLC_Motor_SendSpeedRPDO(&xlc_motor_3, 0.0);
@@ -390,6 +488,7 @@ void Pump_Control(void)
     {
         XLC_Motor_FaultReset(&xlc_pump);
         xlc_clear_req_mask &= (uint8_t)(~0x10U);
+        g_pump_speed = 0.0f;
         osDelay(10);
         pump_was_enabled = 0U;
     }
@@ -399,6 +498,10 @@ void Pump_Control(void)
         XLC_ReinitMotor(&xlc_pump, PUMP_ACCEL_DEGPS2, PUMP_DECEL_DEGPS2);
         pump_was_enabled = 0U;
     }
+
+    uint8_t p_fault = (xlc_pump.status.fault || xlc_pump.status.emcy_code != 0U ||
+                       (xlc_seen_online[4] && !xlc_online[4])) ? 1U : 0U;
+    g_pump_fault = p_fault;
 
     if (g_pump_enable)
     {
@@ -411,10 +514,9 @@ void Pump_Control(void)
             send_now = 1U;
         }
 
-        uint8_t p_fault = (xlc_pump.status.fault || xlc_pump.status.emcy_code != 0U) ? 1U : 0U;
-        g_pump_fault = p_fault;
         if (p_fault && !pump_fault_prev)
         {
+            g_pump_speed = 0.0f;
             send_now = 1U;
         }
         pump_fault_prev = p_fault;
@@ -438,8 +540,6 @@ void Pump_Control(void)
     }
     else
     {
-        uint8_t p_fault = (xlc_pump.status.fault || xlc_pump.status.emcy_code != 0U) ? 1U : 0U;
-        g_pump_fault    = p_fault;
         pump_fault_prev = p_fault;
 
         if (pump_was_enabled)

@@ -3,9 +3,11 @@
 #include "main.h"
 #include "fdcan.h"
 
-/* CAN异常计数(可在Keil Watch查看) */
+/* CAN异常计数与实时Bus-Off标志(可在Keil Watch查看) */
 extern volatile uint32_t g_can1_busoff_cnt;
 extern volatile uint32_t g_can2_busoff_cnt;
+extern volatile uint8_t  g_can1_busoff_active;
+extern volatile uint8_t  g_can2_busoff_active;
 extern volatile uint32_t g_can1_tx_err_cnt;
 extern volatile uint32_t g_can2_tx_err_cnt;
 

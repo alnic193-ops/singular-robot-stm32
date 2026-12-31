@@ -18,30 +18,28 @@ void XLC_Motor_Init(XLC_Motor_t *motor, uint32_t motor_id, uint32_t mode,
 {
     memset(motor, 0, sizeof(XLC_Motor_t));
 
-    motor->motor_id = motor_id;
-    motor->mode = mode;
-    motor->can_tx_func = tx_func;
+    uint32_t valid_id = (motor_id >= 1U && motor_id <= 127U) ? motor_id : 0U;
+
+    motor->motor_id      = motor_id;
+    motor->mode          = mode;
+    motor->can_tx_func   = tx_func;
     motor->delay_ms_func = delay_func;
 
-    // CANopen Node-ID (1~127)
-    if (motor_id >= 1U && motor_id <= 127U) {
-        motor->can_id = motor_id;
-    } else {
-        motor->can_id = 0U;
-    }
+    motor->SDO_Request_ID  = valid_id + 0x600U;
+    motor->SDO_Response_ID = valid_id + 0x580U;
 
-    motor->SDO_Request_ID  = motor->can_id + 0x600;
-    motor->SDO_Response_ID = motor->can_id + 0x580;
+    motor->PDO_lock     = 0;
+    motor->TPDO0_ID     = valid_id + 0x180U;
+    motor->TPDO1_ID     = valid_id + 0x280U;
+    motor->TPDO2_ID     = valid_id + 0x380U;
+    motor->TPDO3_ID     = valid_id + 0x480U;
+    motor->RPDO1_ID     = valid_id + 0x200U;  // RPDO1 默认 COB-ID
+    motor->EMCY_ID      = valid_id + 0x080U;  // CiA 301 EMCY COB-ID (对象1014h)
+    motor->NMT_Guard_ID = valid_id + 0x700U;  // NMT Boot-up/Heartbeat COB-ID
+    motor->status.nmt_state = 0xFFU;          // 0xFF 表示尚未收到NMT状态帧
 
-    motor->PDO_lock = 0;
-    motor->TPDO0_ID     = motor->can_id + 0x180U;
-    motor->TPDO1_ID     = motor->can_id + 0x280U;
-    motor->TPDO2_ID     = motor->can_id + 0x380U;
-    motor->TPDO3_ID     = motor->can_id + 0x480U;
-    motor->RPDO1_ID     = motor->can_id + 0x200U;  // RPDO1 默认 COB-ID
-    motor->EMCY_ID      = motor->can_id + 0x080U;  // CiA 301 EMCY COB-ID (对象1014h)
-    motor->NMT_Guard_ID = motor->can_id + 0x700U;  // NMT Boot-up/Heartbeat COB-ID
-    motor->status.nmt_state = 0xFFU;               // 0xFF 表示尚未收到NMT状态帧
+    /* 最后再发布 can_id, 确保全部COB-ID就绪后中断回调才进入解析(消除初始化竞态) */
+    motor->can_id = valid_id;
 }
 
 static void XLC_ParseStatusWord(XLC_Motor_t *motor, uint16_t sw)
@@ -215,6 +213,7 @@ void XLC_Motor_CanMsgCallback(XLC_Motor_t *motor, uint32_t rx_id, const uint8_t 
             motor->status.emcy_code      = 0U;
             motor->status.error_register = 0U;
         }
+        motor->tpdo2_rx_cnt++;
         motor->rx_cnt++;
     }
 }
@@ -224,7 +223,8 @@ void XLC_Motor_CanMsgCallback(XLC_Motor_t *motor, uint32_t rx_id, const uint8_t 
  */
 void XLC_Motor_SendSdoMessage(XLC_Motor_t *motor, uint16_t index, uint8_t subindex, const uint8_t *data, uint8_t size, bool is_write)
 {
-    if (motor->can_tx_func == NULL) return;
+    if (motor == NULL || motor->can_tx_func == NULL) return;
+    if (is_write && data == NULL) return;
 
     uint8_t tx_buf[8] = {0};
     uint8_t command_byte = 0;
@@ -528,10 +528,11 @@ void XLC_Motor_ZeroControl(XLC_Motor_t *motor)
 
 void XLC_Motor_PositionControl(XLC_Motor_t *motor, double position_angle, double velocity, double accel, double decel)
 {
-    int32_t position_pul = (int32_t)(position_angle * 10000.0 / 360.0);
-    uint32_t velocity_pul = (velocity > 0.0) ? (uint32_t)(velocity * 10000.0 / 360.0) : 10000U;
-    uint32_t accel_pul    = (accel    > 0.0) ? (uint32_t)(accel    * 10000.0 / 360.0) : 10000U;
-    uint32_t decel_pul    = (decel    > 0.0) ? (uint32_t)(decel    * 10000.0 / 360.0) : 10000U;
+    if (motor == NULL || !isfinite(position_angle) || !isfinite(velocity) || !isfinite(accel) || !isfinite(decel)) return;
+    int32_t position_pul = (int32_t)xlc_clamp_d(position_angle * 10000.0 / 360.0, -2000000000.0, 2000000000.0);
+    uint32_t velocity_pul = (velocity > 0.0) ? (uint32_t)xlc_clamp_d(velocity * 10000.0 / 360.0, 1.0, 2000000000.0) : 10000U;
+    uint32_t accel_pul    = (accel    > 0.0) ? (uint32_t)xlc_clamp_d(accel    * 10000.0 / 360.0, 1.0, 2000000000.0) : 10000U;
+    uint32_t decel_pul    = (decel    > 0.0) ? (uint32_t)xlc_clamp_d(decel    * 10000.0 / 360.0, 1.0, 2000000000.0) : 10000U;
     uint8_t buf[4];
 
     // 写入轮廓速度 0x6081
@@ -565,9 +566,10 @@ void XLC_Motor_PositionControl(XLC_Motor_t *motor, double position_angle, double
 
 void XLC_Motor_SpeedControl(XLC_Motor_t *motor, double velocity, double accel, double decel)
 {
-    int32_t velocity_pul = (int32_t)((velocity * 10000.0) / 360.0);
-    uint32_t accel_pul   = (uint32_t)((accel * 10000.0) / 360.0);
-    uint32_t decel_pul   = (uint32_t)((decel * 10000.0) / 360.0);
+    if (motor == NULL || !isfinite(velocity) || !isfinite(accel) || !isfinite(decel)) return;
+    int32_t velocity_pul = (int32_t)xlc_clamp_d((velocity * 10000.0) / 360.0, -2000000000.0, 2000000000.0);
+    uint32_t accel_pul   = (accel > 0.0) ? (uint32_t)xlc_clamp_d((accel * 10000.0) / 360.0, 1.0, 2000000000.0) : 10000U;
+    uint32_t decel_pul   = (decel > 0.0) ? (uint32_t)xlc_clamp_d((decel * 10000.0) / 360.0, 1.0, 2000000000.0) : 10000U;
     uint8_t buf[4];
 
     // 加速度设定 0x6083

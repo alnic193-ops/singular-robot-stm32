@@ -33,6 +33,7 @@ extern volatile uint8_t g_arm_fault;
 extern DM_Motor_t       dm_pitch;
 extern DM_Motor_t       dm_roll;
 extern uint8_t          dm_online[ARM_JOINT_COUNT];
+extern uint8_t          dm_seen_online[ARM_JOINT_COUNT];
 
 /* 单台达妙DM电机错误与在线状态快照(用于上行遥测打包) */
 typedef struct {
@@ -46,8 +47,11 @@ typedef struct {
 } DM_Health_t;
 
 /* 对外接口 */
+void Arm_PreInit(void);
 void Arm_Init(void);
 void Arm_Control(void);
+void Arm_SetAxisTarget(uint8_t axis_mask, float pitch_deg, float roll_deg, float pitch_v, float roll_v);
+void Arm_EmergencyStop(uint8_t disable_motors);
 void Arm_GetMotorHealth(uint8_t index, DM_Health_t *out);
 void Arm_ClearFaultMask(uint8_t dm_mask);
 

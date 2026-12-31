@@ -13,7 +13,6 @@
 
 float gyro[3] = {0.0f};
 float acc[3] = {0.0f};
-static float temp = 0.0f;
 
 float imuQuat[4] = {0.0f};
 float imuAngle[3] = {0.0f};
@@ -78,7 +77,7 @@ void ImuTask_Entry(void const * argument)
 			
 			
 
-			osDelay(10);
+			osDelay(100);
 			
     }
     /* USER CODE END ImuTask_Entry */

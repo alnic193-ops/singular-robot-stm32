@@ -42,12 +42,17 @@ extern XLC_Motor_t xlc_motor_3;
 extern XLC_Motor_t xlc_motor_4;
 extern XLC_Motor_t xlc_pump;
 extern uint8_t     xlc_online[XLC_MOTOR_COUNT];
+extern uint8_t     xlc_seen_online[XLC_MOTOR_COUNT];
 
 /* 对外接口 */
+void Chassis_PreInit(void);
 void Chassis_Init(void);
 void Chassis_Control(void);
+void Chassis_EmergencyStop(void);
+void Pump_PreInit(void);
 void Pump_Init(void);
 void Pump_Control(void);
+void Pump_EmergencyStop(void);
 void Chassis_GetMotorHealth(uint8_t index, XLC_Health_t *out);
 void Chassis_ClearFaultMask(uint8_t xlc_mask);
 

@@ -71,6 +71,7 @@ typedef struct XLC_Motor {
     volatile uint8_t  need_reinit; // 收到0x700+ID上线报文(驱动器断电重启)时置1
     volatile uint32_t bootup_cnt;  // 驱动器上线/重启计数
     volatile uint32_t rx_cnt;      // 有效CAN接收计数(用于在线/掉线超时判断)
+    volatile uint32_t tpdo2_rx_cnt;// TPDO2接收计数(用于识别晚通电未配PDO的驱动器)
 
     XLC_Status_t status;
     XLC_Actual_t actual;
